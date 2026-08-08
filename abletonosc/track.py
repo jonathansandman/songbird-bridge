@@ -163,6 +163,34 @@ class TrackHandler(AbletonOSCHandler):
         self.osc_server.add_handler("/live/track/get/devices/can_have_chains", create_track_callback(track_get_device_can_have_chains))
 
         #--------------------------------------------------------------------------------
+        # Track: the whole device tree, racks included.
+        #
+        # The handlers above only see a track's TOP-LEVEL devices, so anything inside a
+        # rack is invisible — and racks are where instruments usually end up. This walks
+        # every chain and returns a flat list of triples:
+        #
+        #     <path> <class_name> <name>
+        #
+        # where path alternates device and chain indices from the track down, e.g. "0" or
+        # "0.1.2" for devices[0].chains[1].devices[2]. Feed a path back to the
+        # /live/device/get/at_path/* handlers to address that device.
+        #--------------------------------------------------------------------------------
+        def walk_devices(devices, prefix=""):
+            rv = []
+            for index, device in enumerate(devices):
+                path = "%s%d" % (prefix, index)
+                rv.extend([path, device.class_name, device.name])
+                if getattr(device, "can_have_chains", False):
+                    for chain_index, chain in enumerate(device.chains):
+                        rv.extend(walk_devices(chain.devices, "%s.%d." % (path, chain_index)))
+            return rv
+
+        def track_get_device_tree(track, _):
+            return tuple(walk_devices(track.devices))
+
+        self.osc_server.add_handler("/live/track/get/device_tree", create_track_callback(track_get_device_tree))
+
+        #--------------------------------------------------------------------------------
         # Track: Output routing.
         # An output route has a type (e.g. "Ext. Out") and a channel (e.g. "1/2").
         # Since Live 10, both of these need to be set by reference to the appropriate

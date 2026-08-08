@@ -105,6 +105,41 @@ class DeviceHandler(AbletonOSCHandler):
         self.osc_server.add_handler("/live/device/get/drum_pads/name", create_device_callback(device_get_drum_pads_name))
 
         #--------------------------------------------------------------------------------
+        # Device: Address a device nested inside racks
+        #
+        # `device_index` only reaches a track's top-level devices, so anything inside a
+        # rack is unaddressable. These take a dotted PATH instead, alternating device and
+        # chain indices from the track down:
+        #
+        #     "2"       -> track.devices[2]
+        #     "0.1.2"   -> track.devices[0].chains[1].devices[2]
+        #
+        # The path is echoed back verbatim, so a reply can be matched to its query the
+        # same way the index-based handlers allow.
+        #--------------------------------------------------------------------------------
+        def resolve_device_path(track, path):
+            parts = str(path).split(".")
+            device = track.devices[int(parts[0])]
+            index = 1
+            while index < len(parts):
+                device = device.chains[int(parts[index])].devices[int(parts[index + 1])]
+                index += 2
+            return device
+
+        def create_device_path_callback(func):
+            def device_path_callback(params: Tuple[Any]):
+                track_index, path = int(params[0]), params[1]
+                device = resolve_device_path(self.song.tracks[track_index], path)
+                rv = func(device, params[2:])
+                if rv is not None:
+                    return (track_index, path, *rv)
+
+            return device_path_callback
+
+        self.osc_server.add_handler("/live/device/get/at_path/drum_pads/note", create_device_path_callback(device_get_drum_pads_note))
+        self.osc_server.add_handler("/live/device/get/at_path/drum_pads/name", create_device_path_callback(device_get_drum_pads_name))
+
+        #--------------------------------------------------------------------------------
         # Device: Get/set individual parameters
         #--------------------------------------------------------------------------------
         def device_get_parameter_value(device, params: Tuple[Any] = ()):
