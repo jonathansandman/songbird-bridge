@@ -80,6 +80,31 @@ class DeviceHandler(AbletonOSCHandler):
         self.osc_server.add_handler("/live/device/set/parameters/value", create_device_callback(device_set_parameters_value))
 
         #--------------------------------------------------------------------------------
+        # Device: Drum rack pads
+        #
+        # A Drum Rack exposes 128 drum_pads, one per MIDI note, most of them empty.
+        # Only pads that actually hold a chain make a sound, so only those are returned —
+        # a caller wanting to map pads onto a controller wants the used notes, in note
+        # order, and has no way to filter the empty ones itself.
+        #--------------------------------------------------------------------------------
+        def filled_drum_pads(device):
+            if not getattr(device, "can_have_drum_pads", False):
+                return []
+            return sorted(
+                (pad for pad in device.drum_pads if len(pad.chains) > 0),
+                key=lambda pad: pad.note
+            )
+
+        def device_get_drum_pads_note(device, params: Tuple[Any] = ()):
+            return tuple(pad.note for pad in filled_drum_pads(device))
+
+        def device_get_drum_pads_name(device, params: Tuple[Any] = ()):
+            return tuple(pad.name for pad in filled_drum_pads(device))
+
+        self.osc_server.add_handler("/live/device/get/drum_pads/note", create_device_callback(device_get_drum_pads_note))
+        self.osc_server.add_handler("/live/device/get/drum_pads/name", create_device_callback(device_get_drum_pads_name))
+
+        #--------------------------------------------------------------------------------
         # Device: Get/set individual parameters
         #--------------------------------------------------------------------------------
         def device_get_parameter_value(device, params: Tuple[Any] = ()):
