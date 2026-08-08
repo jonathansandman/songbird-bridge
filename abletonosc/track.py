@@ -207,8 +207,9 @@ class TrackHandler(AbletonOSCHandler):
             for routing_type in track.available_output_routing_types:
                 if routing_type.display_name == type_name:
                     track.output_routing_type = routing_type
-                    return
+                    return track.output_routing_type.display_name,
             self.logger.warning("Couldn't find output routing type: %s" % type_name)
+            return track.output_routing_type.display_name,
         def track_get_output_routing_channel(track, _):
             return track.output_routing_channel.display_name,
         def track_set_output_routing_channel(track, params):
@@ -216,8 +217,9 @@ class TrackHandler(AbletonOSCHandler):
             for channel in track.available_output_routing_channels:
                 if channel.display_name == channel_name:
                     track.output_routing_channel = channel
-                    return
+                    return track.output_routing_channel.display_name,
             self.logger.warning("Couldn't find output routing channel: %s" % channel_name)
+            return track.output_routing_channel.display_name,
 
         self.osc_server.add_handler("/live/track/get/available_output_routing_types", create_track_callback(track_get_available_output_routing_types))
         self.osc_server.add_handler("/live/track/get/available_output_routing_channels", create_track_callback(track_get_available_output_routing_channels))
@@ -235,13 +237,20 @@ class TrackHandler(AbletonOSCHandler):
             return tuple([routing_channel.display_name for routing_channel in track.available_input_routing_channels])
         def track_get_input_routing_type(track, _):
             return track.input_routing_type.display_name,
+        #--------------------------------------------------------------------------------
+        # These setters return the resulting display_name, so a caller can tell a write
+        # that landed from one that matched nothing. Without a reply, a stale or unknown
+        # name is indistinguishable from success: the loop finds nothing, logs, and the
+        # routing silently stays as it was.
+        #--------------------------------------------------------------------------------
         def track_set_input_routing_type(track, params):
             type_name = str(params[0])
             for routing_type in track.available_input_routing_types:
                 if routing_type.display_name == type_name:
                     track.input_routing_type = routing_type
-                    return
+                    return track.input_routing_type.display_name,
             self.logger.warning("Couldn't find input routing type: %s" % type_name)
+            return track.input_routing_type.display_name,
         def track_get_input_routing_channel(track, _):
             return track.input_routing_channel.display_name,
         def track_set_input_routing_channel(track, params):
@@ -249,8 +258,9 @@ class TrackHandler(AbletonOSCHandler):
             for channel in track.available_input_routing_channels:
                 if channel.display_name == channel_name:
                     track.input_routing_channel = channel
-                    return
+                    return track.input_routing_channel.display_name,
             self.logger.warning("Couldn't find input routing channel: %s" % channel_name)
+            return track.input_routing_channel.display_name,
 
         self.osc_server.add_handler("/live/track/get/available_input_routing_types", create_track_callback(track_get_available_input_routing_types))
         self.osc_server.add_handler("/live/track/get/available_input_routing_channels", create_track_callback(track_get_available_input_routing_channels))
@@ -258,6 +268,79 @@ class TrackHandler(AbletonOSCHandler):
         self.osc_server.add_handler("/live/track/set/input_routing_type", create_track_callback(track_set_input_routing_type))
         self.osc_server.add_handler("/live/track/get/input_routing_channel", create_track_callback(track_get_input_routing_channel))
         self.osc_server.add_handler("/live/track/set/input_routing_channel", create_track_callback(track_set_input_routing_channel))
+
+        #--------------------------------------------------------------------------------
+        # Track: routing addressed by TRACK INDEX rather than display name.
+        #
+        # The setters above match on display_name, which is brittle in two ways that both
+        # fail quietly:
+        #
+        #   1. Live re-numbers default-named tracks whenever indices shift, so inserting
+        #      one track turns '9-Poli' into '10-Poli'. A name the client cached is then
+        #      stale, the loop finds no match, and the write does nothing but log.
+        #   2. Two tracks may share a name, in which case the first match wins silently.
+        #
+        # A routing type that points at another track exposes it as `attached_object`, so
+        # it can be matched by identity and never needs a name. These handlers take a
+        # target track index, and RETURN the resulting target index so the caller can
+        # verify the write landed — -1 means "no track" (Ext. In, Main, No Input, ...) and
+        # is also what comes back when no matching routing exists.
+        #--------------------------------------------------------------------------------
+        def routing_target_index(routing):
+            attached = getattr(routing, "attached_object", None)
+            if attached is None:
+                return -1
+            try:
+                return list(self.song.tracks).index(attached)
+            except ValueError:
+                #--------------------------------------------------------------------------------
+                # Attached to something that is not a normal track (a return track, the
+                # main track). Those have no index in song.tracks.
+                #--------------------------------------------------------------------------------
+                return -1
+
+        def set_routing_by_track(track, attr, available_attr, params):
+            target_index = int(params[0])
+            try:
+                target = self.song.tracks[target_index]
+            except IndexError:
+                self.logger.warning("No track at index %d for %s" % (target_index, attr))
+                return (-1,)
+            for routing in getattr(track, available_attr):
+                if getattr(routing, "attached_object", None) == target:
+                    setattr(track, attr, routing)
+                    return (routing_target_index(getattr(track, attr)),)
+            self.logger.warning("No %s attached to track index %d" % (attr, target_index))
+            return (routing_target_index(getattr(track, attr)),)
+
+        def track_get_input_routing_type_track(track, _):
+            return routing_target_index(track.input_routing_type),
+
+        def track_get_output_routing_type_track(track, _):
+            return routing_target_index(track.output_routing_type),
+
+        def track_set_input_routing_type_by_track(track, params):
+            return set_routing_by_track(track, "input_routing_type",
+                                        "available_input_routing_types", params)
+
+        def track_set_output_routing_type_by_track(track, params):
+            return set_routing_by_track(track, "output_routing_type",
+                                        "available_output_routing_types", params)
+
+        def track_get_available_input_routing_type_tracks(track, _):
+            return tuple(routing_target_index(routing)
+                         for routing in track.available_input_routing_types)
+
+        def track_get_available_output_routing_type_tracks(track, _):
+            return tuple(routing_target_index(routing)
+                         for routing in track.available_output_routing_types)
+
+        self.osc_server.add_handler("/live/track/get/input_routing_type_track", create_track_callback(track_get_input_routing_type_track))
+        self.osc_server.add_handler("/live/track/set/input_routing_type_by_track", create_track_callback(track_set_input_routing_type_by_track))
+        self.osc_server.add_handler("/live/track/get/output_routing_type_track", create_track_callback(track_get_output_routing_type_track))
+        self.osc_server.add_handler("/live/track/set/output_routing_type_by_track", create_track_callback(track_set_output_routing_type_by_track))
+        self.osc_server.add_handler("/live/track/get/available_input_routing_type_tracks", create_track_callback(track_get_available_input_routing_type_tracks))
+        self.osc_server.add_handler("/live/track/get/available_output_routing_type_tracks", create_track_callback(track_get_available_output_routing_type_tracks))
 
     def _set_mixer_property(self, target, prop, params: Tuple) -> None:
         parameter_object = getattr(target.mixer_device, prop)
