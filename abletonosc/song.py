@@ -168,6 +168,36 @@ class SongHandler(AbletonOSCHandler):
             return (start, total, index, *fields)
         self.osc_server.add_handler("/live/song/get/track_snapshot", song_get_track_snapshot)
 
+        #--------------------------------------------------------------------------------
+        # Song: structure listener. Pushes the track count on /live/song/get/structure
+        # immediately and whenever the track list changes -- insert, delete or move (a
+        # move leaves the count unchanged but still pushes). A dedicated address, not
+        # get/num_tracks, so a push can never be mistaken for the reply to a num_tracks
+        # request.
+        #--------------------------------------------------------------------------------
+        def push_structure():
+            self.osc_server.send("/live/song/get/structure", (len(self.song.tracks),))
+
+        def song_start_listen_structure(params):
+            song_stop_listen_structure(params)
+            self.song.add_tracks_listener(push_structure)
+            self._structure_listener = push_structure
+            push_structure()
+
+        def song_stop_listen_structure(params):
+            listener = getattr(self, "_structure_listener", None)
+            self._structure_listener = None
+            if listener is None:
+                return
+            try:
+                self.song.remove_tracks_listener(listener)
+            except Exception as e:
+                self.logger.info("Structure listener already gone (benign): %s" % e)
+
+        self._stop_structure_listener = lambda: song_stop_listen_structure(())
+        self.osc_server.add_handler("/live/song/start_listen/structure", song_start_listen_structure)
+        self.osc_server.add_handler("/live/song/stop_listen/structure", song_stop_listen_structure)
+
         def song_get_track_data(params):
             """
             Retrieve one more properties of a block of tracks and their clips.
@@ -358,3 +388,6 @@ class SongHandler(AbletonOSCHandler):
             self.song.remove_current_song_time_listener(self.current_song_time_changed)
         except:
             pass
+        stop_structure = getattr(self, "_stop_structure_listener", None)
+        if stop_structure is not None:
+            stop_structure()

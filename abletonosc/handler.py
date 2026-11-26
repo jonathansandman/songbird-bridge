@@ -118,7 +118,18 @@ class AbletonOSCHandler(Component):
         """
         Clears all listener functions, to prevent listeners continuing to report after a reload.
         """
-        for listener_key in list(self.listener_functions.keys())[:]:
-            target = self.listener_objects[listener_key]
-            prop, params = listener_key
-            self._stop_listen(target, prop, params)
+        #--------------------------------------------------------------------------------
+        # Must never raise: reload_imports() calls this after every OSC handler has been
+        # removed and before init_api() re-adds them, so an exception here leaves the
+        # bridge answering nothing until the control surface is toggled.
+        #--------------------------------------------------------------------------------
+        for listener_key in list(self.listener_functions.keys()):
+            target = self.listener_objects.get(listener_key)
+            try:
+                if target is not None:
+                    prop, params = listener_key
+                    self._stop_listen(target, prop, params)
+            except Exception as e:
+                self.logger.info("Exception whilst clearing listener %s (ignored): %s" % (str(listener_key), e))
+            self.listener_functions.pop(listener_key, None)
+            self.listener_objects.pop(listener_key, None)
