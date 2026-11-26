@@ -1,12 +1,55 @@
 from typing import Tuple, Any
 from .handler import AbletonOSCHandler
 
+
+class _ParamListeners:
+    """
+    Value listeners on device parameters, keyed by whatever ids the caller addresses
+    them with.
+
+    Each entry remembers the parameter object it attached to, so removal always detaches
+    from THAT object rather than from whatever the ids resolve to now (indices shift).
+    Removal tolerates Live having already dropped the observer -- after a Looper clear,
+    a device delete, or a client that died without stopping -- and always forgets the
+    key, so a stale entry can never block the next registration.
+    """
+
+    def __init__(self, logger):
+        self.logger = logger
+        self._entries = {}
+
+    def add(self, key, parameter, callback) -> None:
+        self.remove(key)
+        parameter.add_value_listener(callback)
+        self._entries[key] = (parameter, callback)
+
+    def remove(self, key) -> None:
+        entry = self._entries.pop(key, None)
+        if entry is None:
+            return
+        parameter, callback = entry
+        try:
+            parameter.remove_value_listener(callback)
+        except Exception as e:
+            self.logger.info("Listener for %s already gone (benign): %s" % (str(key), e))
+
+    def clear_all(self) -> None:
+        for key in list(self._entries.keys()):
+            self.remove(key)
+
+
 class DeviceHandler(AbletonOSCHandler):
     def __init__(self, manager):
         super().__init__(manager)
         self.class_identifier = "device"
 
+    def clear_api(self):
+        super().clear_api()
+        self._param_listeners.clear_all()
+
     def init_api(self):
+        self._param_listeners = _ParamListeners(self.logger)
+
         def create_device_callback(func, *args, include_ids: bool = False):
             def device_callback(params: Tuple[Any]):
                 track_index, device_index = int(params[0]), int(params[1])
@@ -138,6 +181,49 @@ class DeviceHandler(AbletonOSCHandler):
 
         self.osc_server.add_handler("/live/device/get/at_path/drum_pads/note", create_device_path_callback(device_get_drum_pads_note))
         self.osc_server.add_handler("/live/device/get/at_path/drum_pads/name", create_device_path_callback(device_get_drum_pads_name))
+
+        #--------------------------------------------------------------------------------
+        # Device: parameters of a device addressed by PATH (see resolve_device_path), so a
+        # device nested in racks -- a Looper inside an Audio Effect Rack -- can be read,
+        # written and observed exactly like a top-level one. Every reply and push echoes
+        # (track, path, param) ahead of the value.
+        #--------------------------------------------------------------------------------
+        def path_parameter(params):
+            track_index, path, param_index = int(params[0]), params[1], int(params[2])
+            device = resolve_device_path(self.song.tracks[track_index], path)
+            return track_index, path, param_index, device.parameters[param_index]
+
+        def path_get_parameter_value(params):
+            track_index, path, param_index, parameter = path_parameter(params)
+            return track_index, path, param_index, parameter.value
+
+        def path_set_parameter_value(params):
+            track_index, path, param_index, parameter = path_parameter(params)
+            parameter.value = params[3]
+            return track_index, path, param_index, parameter.value
+
+        def path_get_parameter_name(params):
+            track_index, path, param_index, parameter = path_parameter(params)
+            return track_index, path, param_index, parameter.name
+
+        def path_start_listen_parameter_value(params):
+            track_index, path, param_index, parameter = path_parameter(params)
+
+            def push():
+                self.osc_server.send("/live/device/get/at_path/parameter/value",
+                                     (track_index, path, param_index, parameter.value))
+
+            self._param_listeners.add(("path", track_index, str(path), param_index), parameter, push)
+            push()
+
+        def path_stop_listen_parameter_value(params):
+            self._param_listeners.remove(("path", int(params[0]), str(params[1]), int(params[2])))
+
+        self.osc_server.add_handler("/live/device/get/at_path/parameter/value", path_get_parameter_value)
+        self.osc_server.add_handler("/live/device/set/at_path/parameter/value", path_set_parameter_value)
+        self.osc_server.add_handler("/live/device/get/at_path/parameter/name", path_get_parameter_name)
+        self.osc_server.add_handler("/live/device/start_listen/at_path/parameter/value", path_start_listen_parameter_value)
+        self.osc_server.add_handler("/live/device/stop_listen/at_path/parameter/value", path_stop_listen_parameter_value)
 
         #--------------------------------------------------------------------------------
         # Device: Get/set individual parameters
