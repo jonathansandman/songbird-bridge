@@ -189,6 +189,8 @@ class DeviceHandler(AbletonOSCHandler):
             param_index, param_value = params[:2]
             param_index = int(param_index)
             device.parameters[param_index].value = param_value
+            # Confirm with the value Live kept, in the same shape as get/parameter/value.
+            return param_index, device.parameters[param_index].value
 
         def device_get_parameter_name(device, params: Tuple[Any] = ()):
             param_index = int(params[0])

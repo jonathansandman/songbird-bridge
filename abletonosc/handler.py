@@ -28,9 +28,17 @@ class AbletonOSCHandler(Component):
         self.logger.info("Calling method for %s: %s (params %s)" % (self.class_identifier, method, str(params)))
         getattr(target, method)(*params)
 
-    def _set_property(self, target, prop, params: Tuple) -> None:
+    def _set_property(self, target, prop, params: Tuple) -> Tuple[Any]:
         self.logger.info("Setting property for %s: %s (new value %s)" % (self.class_identifier, prop, params[0]))
         setattr(target, prop, params[0])
+        #--------------------------------------------------------------------------------
+        # Confirm the write by replying with the value Live holds afterwards (the
+        # callback wrappers prefix the object ids). Without this a write that landed and
+        # one that Live clamped, ignored or applied to the wrong object are
+        # indistinguishable to the client. A write that raises sends no reply, and the
+        # error reaches /live/error through the usual logging path.
+        #--------------------------------------------------------------------------------
+        return (getattr(target, prop),)
 
     def _get_property(self, target, prop, params: Optional[Tuple] = ()) -> Tuple[Any]:
         try:
