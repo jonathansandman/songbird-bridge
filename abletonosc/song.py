@@ -108,6 +108,66 @@ class SongHandler(AbletonOSCHandler):
             return tuple(self.song.tracks[index].name for index in range(track_index_min, track_index_max))
         self.osc_server.add_handler("/live/song/get/track_names", song_get_track_names)
 
+        #--------------------------------------------------------------------------------
+        # Song: everything a client needs to map the set's track structure, in one reply
+        # per page instead of one round trip per track property.
+        #
+        #   /live/song/get/track_snapshot <start> <max_count>
+        #   -> [start, total_tracks, next_start,
+        #       index, session_id, name, foldable, grouped, group_index, armable, arm, mute, color,
+        #       ...one 10-field group per track...]
+        #
+        # session_id is str(track._live_ptr): stable while the track exists in this Live
+        # session (through inserts, deletes, moves and renames), never shared. A string,
+        # because the pointer does not fit OSC's int32.
+        # group_index is the parent group track's index, or -1. Booleans are 0/1.
+        #
+        # A page stops before its encoded size would pass SNAPSHOT_BYTE_BUDGET, so it always
+        # fits one UDP datagram (macOS caps those at 9216 bytes by default). next_start is
+        # the first track not included; next_start == total_tracks means done.
+        #--------------------------------------------------------------------------------
+        SNAPSHOT_BYTE_BUDGET = 8192
+
+        def osc_string_size(value):
+            # OSC strings are NUL-terminated and padded to a multiple of 4 bytes.
+            return (len(str(value).encode("utf-8")) // 4 + 1) * 4
+
+        def song_get_track_snapshot(params):
+            start = int(params[0]) if len(params) > 0 else 0
+            max_count = int(params[1]) if len(params) > 1 else 64
+            tracks = self.song.tracks
+            total = len(tracks)
+            index_of = {track._live_ptr: index for index, track in enumerate(tracks)}
+
+            address_size = osc_string_size("/live/song/get/track_snapshot")
+            size = address_size + 4 + 3 * (4 + 1)   # address, type-tag overhead, 3 header ints
+            fields = []
+            index = start
+            while index < total and index - start < max_count:
+                track = tracks[index]
+                group = track.group_track if track.is_grouped else None
+                armable = track.can_be_armed
+                row = [
+                    index,
+                    str(track._live_ptr),
+                    track.name,
+                    int(track.is_foldable),
+                    int(track.is_grouped),
+                    index_of.get(group._live_ptr, -1) if group is not None else -1,
+                    int(armable),
+                    int(track.arm) if armable else 0,
+                    int(track.mute),
+                    int(track.color),
+                ]
+                row_size = 8 * 4 + osc_string_size(row[1]) + osc_string_size(row[2]) + 10
+                if fields and size + row_size > SNAPSHOT_BYTE_BUDGET:
+                    break
+                size += row_size
+                fields.extend(row)
+                index += 1
+            return (start, total, index, *fields)
+        self.osc_server.add_handler("/live/song/get/track_snapshot", song_get_track_snapshot)
+
         def song_get_track_data(params):
             """
             Retrieve one more properties of a block of tracks and their clips.
