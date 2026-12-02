@@ -9,6 +9,7 @@ import errno
 import socket
 import logging
 import traceback
+import time
 
 class OSCServer:
     def __init__(self,
@@ -145,13 +146,24 @@ class OSCServer:
             except ParseError:
                 self.logger.error("AbletonOSC: Error parsing OSC message: %s" % (traceback.format_exc()))
 
-    def process(self) -> None:
+    def process(self, max_messages=None, max_seconds=None) -> int:
         """
-        Synchronously process all data queued on the OSC socket.
+        Synchronously process data queued on the OSC socket, in arrival order.
+
+        With no limits (the periodic tick), drains until the socket is empty. A doorbell drain
+        passes limits so a flood cannot hold Live's main thread: it stops after max_messages
+        datagrams or max_seconds, leaving the rest queued for the next doorbell or tick.
+        Returns the number of datagrams handled.
         """
+        handled = 0
+        deadline = None if max_seconds is None else time.perf_counter() + max_seconds
         try:
             repeats = 0
             while True:
+                if max_messages is not None and handled >= max_messages:
+                    break
+                if deadline is not None and handled > 0 and time.perf_counter() >= deadline:
+                    break
                 #--------------------------------------------------------------------------------
                 # Loop until no more data is available.
                 #--------------------------------------------------------------------------------
@@ -163,6 +175,7 @@ class OSCServer:
                 # This is slightly ugly and prevents registering listeners from different IPs.
                 #--------------------------------------------------------------------------------
                 self._remote_addr = (remote_addr[0], OSC_RESPONSE_PORT)
+                handled += 1
                 self.parse_bundle(data, remote_addr)
 
         except socket.error as e:
@@ -186,6 +199,8 @@ class OSCServer:
         except Exception as e:
             self.logger.error("AbletonOSC: Error handling OSC message: %s" % e)
             self.logger.warning("AbletonOSC: %s" % traceback.format_exc())
+
+        return handled
 
     def shutdown(self) -> None:
         """

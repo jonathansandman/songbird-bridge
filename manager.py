@@ -11,6 +11,20 @@ import os
 
 logger = logging.getLogger("abletonosc")
 
+#--------------------------------------------------------------------------------
+# Doorbell: a client that has just sent OSC rings this SysEx on the MIDI port chosen as
+# this control surface's Input, and the OSC socket is drained at once instead of on the
+# next ~100 ms tick. The payload stays OSC; the doorbell carries no command. SysEx, with
+# the non-commercial manufacturer id 0x7D, because Live never routes SysEx to tracks or
+# MIDI mapping, so a misconfigured port cannot play or control anything.
+#   F0 7D 53 42 01 F7   ("SB", 01 = doorbell)
+#--------------------------------------------------------------------------------
+DOORBELL = (0xF0, 0x7D, 0x53, 0x42, 0x01, 0xF7)
+# Bound one doorbell drain so a flood cannot hold Live's main thread; whatever is left
+# waits for the next doorbell or tick, in order.
+DOORBELL_MAX_MESSAGES = 200
+DOORBELL_MAX_SECONDS = 0.005
+
 class Manager(ControlSurface):
     def __init__(self, c_instance):
         ControlSurface.__init__(self, c_instance)
@@ -19,6 +33,8 @@ class Manager(ControlSurface):
 
         self.handlers = []
         self.midi_mappings = {}
+        self._draining = False
+        self._doorbells = 0
 
         try:
             self.osc_server = abletonosc.OSCServer()
@@ -88,6 +104,9 @@ class Manager(ControlSurface):
         self.osc_server.add_handler("/live/api/get/log_level", get_log_level_callback)
         self.osc_server.add_handler("/live/api/set/log_level", set_log_level_callback)
         self.osc_server.add_handler("/live/api/show_message", show_message_callback)
+        # How many doorbells this script has received: a client rings, asks, and knows
+        # whether its doorbell port is wired to this control surface.
+        self.osc_server.add_handler("/live/api/get/doorbells", lambda _: (self._doorbells,))
 
         with self.component_guard():
             self.handlers = [
@@ -115,8 +134,41 @@ class Manager(ControlSurface):
         processes such as the OSC server to perform operations.
         """
         logger.debug("Tick...")
-        self.osc_server.process()
+        self._drain()
         self.schedule_message(1, self.tick)
+
+    def _drain(self, max_messages=None, max_seconds=None):
+        """
+        One drain of the OSC socket. Tick and doorbell both run on Live's main thread, so
+        they never run concurrently; the flag only guards against a drain being started
+        from inside another (a handler that somehow makes Live deliver MIDI synchronously).
+        """
+        if self._draining:
+            return
+        self._draining = True
+        try:
+            self.osc_server.process(max_messages=max_messages, max_seconds=max_seconds)
+        finally:
+            self._draining = False
+
+    def _ring(self):
+        self._doorbells += 1
+        self._drain(DOORBELL_MAX_MESSAGES, DOORBELL_MAX_SECONDS)
+
+    def receive_midi(self, midi_bytes):
+        if tuple(midi_bytes) == DOORBELL:
+            self._ring()
+            return
+        super().receive_midi(midi_bytes)
+
+    def receive_midi_chunk(self, midi_chunk):
+        # Live may deliver several messages at once. Doorbells are taken out (one drain is
+        # enough however many arrived) and anything else goes on to the framework as before.
+        rest = tuple(m for m in midi_chunk if tuple(m) != DOORBELL)
+        if len(rest) != len(midi_chunk):
+            self._ring()
+        if rest:
+            super().receive_midi_chunk(rest)
 
     def reload_imports(self):
         try:
