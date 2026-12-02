@@ -73,4 +73,18 @@ now[0] += 4.0
 assert dog.check(flaky)
 assert sent == ["/b"]
 
+# Only the arming client's address (or a doorbell) feeds it.
+me, stray = ("127.0.0.1", 11001), ("127.0.0.1", 5000)
+dog.arm(3000, plan, me)
+now[0] += 2.0
+dog.feed(me)
+now[0] += 2.0
+dog.feed()
+now[0] += 2.0
+dog.feed(stray)
+assert not dog.check(dispatch)
+now[0] += 2.0
+dog.feed(stray)
+assert dog.check(dispatch)
+
 print("watchdog: ok")

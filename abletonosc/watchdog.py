@@ -2,8 +2,8 @@
 Dead-man's switch: a client registers plain OSC messages to run if it goes quiet.
 
 Generic on purpose: the bridge does not know what the messages mean. The client arms it
-with a timeout and a list of messages; anything received from the client (any OSC datagram,
-or a doorbell) feeds it. If nothing arrives for longer than the timeout, the messages are
+with a timeout and a list of messages; anything received from the arming client (any OSC datagram
+from its address, or a doorbell) feeds it. If nothing arrives for longer than the timeout, the messages are
 run once through the normal OSC dispatcher, as if the client had sent them.
 
 No Live imports, so the logic can be tested offline with a fake clock
@@ -21,6 +21,7 @@ class Watchdog:
         self._clock = clock
         self._timeout = None
         self._messages = []
+        self._owner = None
         self._last_feed = clock()
         # Set when it fires; reported once by state(). Re-arming does not clear it, so a
         # client that re-arms before asking still learns that it fired.
@@ -30,10 +31,11 @@ class Watchdog:
     def armed(self):
         return self._timeout is not None
 
-    def arm(self, timeout_ms, payload):
+    def arm(self, timeout_ms, payload, owner=None):
         """
         Replace any previous arming. `payload` is a JSON list of [address, ...args].
         Raises ValueError on a bad timeout or payload, leaving the previous arming in place.
+        `owner` is the arming client's address: only it feeds the timer afterwards.
         Returns the number of messages registered.
         """
         timeout = float(timeout_ms) / 1000.0
@@ -50,6 +52,7 @@ class Watchdog:
                 raise ValueError("watchdog messages cannot address the watchdog")
         self._timeout = timeout
         self._messages = messages
+        self._owner = owner
         self.feed()
         return len(messages)
 
@@ -57,7 +60,13 @@ class Watchdog:
         self._timeout = None
         self._messages = []
 
-    def feed(self):
+    def feed(self, source=None):
+        """
+        `source` is the sender's address; None (a doorbell, which has no address) always
+        counts. Another OSC client must not keep a dead owner's switch from firing.
+        """
+        if source is not None and self._owner is not None and source != self._owner:
+            return
         self._last_feed = self._clock()
 
     def check(self, dispatch):

@@ -39,7 +39,9 @@ class OSCServer:
         self._socket.bind(self._local_addr)
         self._callbacks = {}
         # Called once per datagram received, before it is handled.
-        self.on_receive = lambda: None
+        self.on_receive = lambda remote_addr: None
+        # Who sent the datagram being handled.
+        self.sender = None
 
         self.logger = logging.getLogger("abletonosc")
         self.logger.info("Starting OSC server (local %s, response port %d)",
@@ -187,7 +189,8 @@ class OSCServer:
                 #--------------------------------------------------------------------------------
                 self._remote_addr = (remote_addr[0], OSC_RESPONSE_PORT)
                 handled += 1
-                self.on_receive()
+                self.sender = remote_addr
+                self.on_receive(remote_addr)
                 self.parse_bundle(data, remote_addr)
 
         except socket.error as e:

@@ -111,14 +111,15 @@ class Manager(ControlSurface):
         self.osc_server.add_handler("/live/api/get/doorbells", lambda _: (self._doorbells,))
 
         # Dead-man's switch (abletonosc/watchdog.py). arm: [timeout_ms, json] -> [1, count];
-        # disarm -> [0]; get/state -> [armed, fired since last asked, ms since last feed].
+        # disarm -> [0]; feed -> no reply (receiving it is the feed); get/state -> [armed, fired since last asked, ms since last feed].
         def watchdog_arm_callback(params):
-            return (1, self.watchdog.arm(params[0], params[1]))
+            return (1, self.watchdog.arm(params[0], params[1], self.osc_server.sender))
         def watchdog_disarm_callback(_):
             self.watchdog.disarm()
             return (0,)
         self.osc_server.add_handler("/live/watchdog/arm", watchdog_arm_callback)
         self.osc_server.add_handler("/live/watchdog/disarm", watchdog_disarm_callback)
+        self.osc_server.add_handler("/live/watchdog/feed", lambda _: None)
         self.osc_server.add_handler("/live/watchdog/get/state", lambda _: self.watchdog.state())
 
         with self.component_guard():
