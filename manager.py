@@ -35,9 +35,11 @@ class Manager(ControlSurface):
         self.midi_mappings = {}
         self._draining = False
         self._doorbells = 0
+        self.watchdog = abletonosc.Watchdog()
 
         try:
             self.osc_server = abletonosc.OSCServer()
+            self.osc_server.on_receive = self.watchdog.feed
             self.schedule_message(0, self.tick)
 
             self.start_logging()
@@ -108,6 +110,17 @@ class Manager(ControlSurface):
         # whether its doorbell port is wired to this control surface.
         self.osc_server.add_handler("/live/api/get/doorbells", lambda _: (self._doorbells,))
 
+        # Dead-man's switch (abletonosc/watchdog.py). arm: [timeout_ms, json] -> [1, count];
+        # disarm -> [0]; get/state -> [armed, fired since last asked, ms since last feed].
+        def watchdog_arm_callback(params):
+            return (1, self.watchdog.arm(params[0], params[1]))
+        def watchdog_disarm_callback(_):
+            self.watchdog.disarm()
+            return (0,)
+        self.osc_server.add_handler("/live/watchdog/arm", watchdog_arm_callback)
+        self.osc_server.add_handler("/live/watchdog/disarm", watchdog_disarm_callback)
+        self.osc_server.add_handler("/live/watchdog/get/state", lambda _: self.watchdog.state())
+
         with self.component_guard():
             self.handlers = [
                 abletonosc.SongHandler(self),
@@ -135,6 +148,9 @@ class Manager(ControlSurface):
         """
         logger.debug("Tick...")
         self._drain()
+        # Checked only after a full drain: if Live's main thread stalled, the client's
+        # queued messages feed the watchdog before it is judged.
+        self._check_watchdog()
         self.schedule_message(1, self.tick)
 
     def _drain(self, max_messages=None, max_seconds=None):
@@ -151,8 +167,14 @@ class Manager(ControlSurface):
         finally:
             self._draining = False
 
+    def _check_watchdog(self):
+        if self.watchdog.check(self.osc_server.dispatch):
+            logger.warning("Watchdog fired: client went quiet, ran its fallback messages")
+            self.show_message("Songbird lost - keyboard routed direct")
+
     def _ring(self):
         self._doorbells += 1
+        self.watchdog.feed()
         self._drain(DOORBELL_MAX_MESSAGES, DOORBELL_MAX_SECONDS)
 
     def receive_midi(self, midi_bytes):
@@ -182,6 +204,7 @@ class Manager(ControlSurface):
             importlib.reload(abletonosc.song)
             importlib.reload(abletonosc.track)
             importlib.reload(abletonosc.view)
+            importlib.reload(abletonosc.watchdog)
             importlib.reload(abletonosc)
         except Exception as e:
             exc = traceback.format_exc()

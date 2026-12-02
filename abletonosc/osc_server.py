@@ -38,6 +38,8 @@ class OSCServer:
         self._socket.setblocking(0)
         self._socket.bind(self._local_addr)
         self._callbacks = {}
+        # Called once per datagram received, before it is handled.
+        self.on_receive = lambda: None
 
         self.logger = logging.getLogger("abletonosc")
         self.logger.info("Starting OSC server (local %s, response port %d)",
@@ -125,6 +127,15 @@ class OSCServer:
         else:
             self.logger.error("AbletonOSC: Unknown OSC address: %s" % message.address)
 
+    def dispatch(self, address: str, params: Tuple = ()) -> None:
+        """
+        Run a message through the handlers as if the current client had sent it.
+        """
+        msg_builder = OscMessageBuilder(address)
+        for param in params:
+            msg_builder.add_arg(param)
+        self.parse_bundle(msg_builder.build().dgram, self._remote_addr)
+
     def process_bundle(self, bundle, remote_addr):
         for i in bundle:
             if OscBundle.dgram_is_bundle(i.dgram):
@@ -176,6 +187,7 @@ class OSCServer:
                 #--------------------------------------------------------------------------------
                 self._remote_addr = (remote_addr[0], OSC_RESPONSE_PORT)
                 handled += 1
+                self.on_receive()
                 self.parse_bundle(data, remote_addr)
 
         except socket.error as e:
