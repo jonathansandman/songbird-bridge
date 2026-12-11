@@ -64,6 +64,14 @@ class TrackHandler(AbletonOSCHandler):
             self.osc_server.add_handler("/live/track/%s" % method,
                                         create_track_callback(self._call_method, method))
 
+        # Delete a track, so that it can be addressed by session id (/live/by_id/track/delete):
+        # /live/song/delete_track takes a position, which a hand edit can move.
+        def track_delete(track, params):
+            self.song.delete_track(params[0])
+
+        self.osc_server.add_handler("/live/track/delete",
+                                    create_track_callback(track_delete, include_track_id=True))
+
         for prop in properties_r + properties_rw:
             self.osc_server.add_handler("/live/track/get/%s" % prop,
                                         create_track_callback(self._get_property, prop))
