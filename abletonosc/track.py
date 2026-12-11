@@ -1,5 +1,6 @@
 from typing import Tuple, Any, Callable, Optional
 from .handler import AbletonOSCHandler
+from . import by_id
 
 
 class TrackHandler(AbletonOSCHandler):
@@ -299,22 +300,50 @@ class TrackHandler(AbletonOSCHandler):
                 #--------------------------------------------------------------------------------
                 return -1
 
+        def routing_target_sid(routing):
+            # The session id of the track a routing points at, "" for anything else.
+            attached = getattr(routing, "attached_object", None)
+            if attached is None or not hasattr(attached, "_live_ptr"):
+                return ""
+            if not any(attached == t for t in self.song.tracks):
+                return ""
+            return str(attached._live_ptr)
+
         def set_routing_by_track(track, attr, available_attr, params):
-            target_index = int(params[0])
-            try:
-                target = self.song.tracks[target_index]
-            except IndexError:
-                self.logger.warning("No track at index %d for %s" % (target_index, attr))
-                return (-1,)
+            #--------------------------------------------------------------------------------
+            # The target is a track index (an int) or a track session id (a string). An id
+            # is resolved here, on Live's main thread, in the same step as the write, so a
+            # hand edit cannot move the target between the lookup and the routing (see
+            # by_id.py). Replies with the resulting target in the same form it was given.
+            #--------------------------------------------------------------------------------
+            by_sid = isinstance(params[0], str)
+            if by_sid:
+                index = by_id.index_of(self.song.tracks, params[0])
+                target = self.song.tracks[index] if index is not None else None
+            else:
+                target_index = int(params[0])
+                try:
+                    target = self.song.tracks[target_index]
+                except IndexError:
+                    target = None
+            if target is None:
+                self.logger.warning("No track %s for %s" % (params[0], attr))
+                return ("" if by_sid else -1,)
             for routing in getattr(track, available_attr):
                 if getattr(routing, "attached_object", None) == target:
                     setattr(track, attr, routing)
-                    return (routing_target_index(getattr(track, attr)),)
-            self.logger.warning("No %s attached to track index %d" % (attr, target_index))
-            return (routing_target_index(getattr(track, attr)),)
+                    resulting = getattr(track, attr)
+                    return (routing_target_sid(resulting) if by_sid else routing_target_index(resulting),)
+            self.logger.warning("No %s attached to track %s" % (attr, params[0]))
+            resulting = getattr(track, attr)
+            return (routing_target_sid(resulting) if by_sid else routing_target_index(resulting),)
 
         def track_get_input_routing_type_track(track, _):
             return routing_target_index(track.input_routing_type),
+
+        # The same, as the session id of the routed-from track ("" when it is not a track).
+        def track_get_input_routing_type_sid(track, _):
+            return routing_target_sid(track.input_routing_type),
 
         def track_get_output_routing_type_track(track, _):
             return routing_target_index(track.output_routing_type),
@@ -336,6 +365,7 @@ class TrackHandler(AbletonOSCHandler):
                          for routing in track.available_output_routing_types)
 
         self.osc_server.add_handler("/live/track/get/input_routing_type_track", create_track_callback(track_get_input_routing_type_track))
+        self.osc_server.add_handler("/live/track/get/input_routing_type_sid", create_track_callback(track_get_input_routing_type_sid))
         self.osc_server.add_handler("/live/track/set/input_routing_type_by_track", create_track_callback(track_set_input_routing_type_by_track))
         self.osc_server.add_handler("/live/track/get/output_routing_type_track", create_track_callback(track_get_output_routing_type_track))
         self.osc_server.add_handler("/live/track/set/output_routing_type_by_track", create_track_callback(track_set_output_routing_type_by_track))
