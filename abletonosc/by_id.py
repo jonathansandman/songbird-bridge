@@ -63,7 +63,8 @@ def handle(address, params, callbacks, resolve, send, log_error):
         log_error("AbletonOSC: by_id: no track with session id %s (%s)" % (sid, rest))
         send(PREFIX + "unknown", (sid, rest))
         return
-    rv = callback((index,) + tuple(params[1:]))
+    # A list, as the server hands one to a handler: some handlers do `[track_index] + params[1:]`.
+    rv = callback([index] + list(params[1:]))
     if rv is None:
         return
     assert isinstance(rv, tuple)

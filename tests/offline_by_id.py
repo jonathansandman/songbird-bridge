@@ -39,7 +39,23 @@ def get_name(params):
     return ("x", params[0])  # does not lead with the index: passed on unchanged
 
 
+deleted = []
+
+
+def delete_track(params):
+    # create_track_callback(include_track_id=True): `[track_index] + params[1:]` needs a list.
+    args = [params[0]] + params[1:]
+    deleted.append(args)
+
+
+def slot_value(params):
+    # clip_slot-style: (track, slot, value) in, (track, slot, value) out.
+    return (params[0], params[1], "v")
+
+
 callbacks = {
+    "/live/track/delete": delete_track,
+    "/live/clip_slot/get/thing": slot_value,
     "/live/track/set/arm": set_arm,
     "/live/clip_slot/fire": fire,
     "/live/track/get/odd": get_name,
@@ -93,5 +109,28 @@ run("/live/by_id/song/set/tempo", ("1001", 120))
 run("/live/by_id/track/set/nonsense", ("1001", 1))
 run("/live/by_id/track/set/arm", ())
 assert not sent and len(errors) == 3
+
+# Handlers that concatenate a list (delete, start_listen style) work through the dispatcher.
+run("/live/by_id/track/delete", ("1002",))
+assert deleted[-1][0] == [t._live_ptr for t in tracks].index(1002) and not sent
+
+# A (track, slot, value) reply is re-addressed with the sid.
+run("/live/by_id/clip_slot/get/thing", ("1001", 3))
+assert sent.pop() == ("/live/by_id/clip_slot/get/thing", ("1001", 3, "v"))
+
+# The watchdog dispatches registered messages (JSON lists) through the same handler.
+wd_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "abletonosc", "watchdog.py")
+wspec = importlib.util.spec_from_file_location("watchdog", wd_path)
+watchdog = importlib.util.module_from_spec(wspec)
+wspec.loader.exec_module(watchdog)
+import json
+
+now = [0.0]
+dog = watchdog.Watchdog(clock=lambda: now[0])
+dog.arm(1000, json.dumps([["/live/by_id/track/set/arm", "1001", 1], ["/live/by_id/track/delete", "1002"]]))
+now[0] = 5.0
+n_deleted = len(deleted)
+assert dog.check(lambda address, args: run(address, tuple(args)))
+assert [t for t in tracks if t._live_ptr == 1001][0].arm and len(deleted) == n_deleted + 1
 
 print("ok")
