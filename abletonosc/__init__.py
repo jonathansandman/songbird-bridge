@@ -3,6 +3,7 @@ logger = logging.getLogger("abletonosc")
 
 logger.info("Reloading abletonosc...")
 
+from . import by_id
 from .osc_server import OSCServer
 from .watchdog import Watchdog
 from .application import ApplicationHandler

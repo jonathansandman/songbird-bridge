@@ -1,5 +1,6 @@
 from typing import Tuple, Any, Callable
 from .constants import OSC_LISTEN_PORT, OSC_RESPONSE_PORT
+from . import by_id
 from ..pythonosc.osc_message import OscMessage, ParseError
 from ..pythonosc.osc_bundle import OscBundle
 from ..pythonosc.osc_message_builder import OscMessageBuilder, BuildError
@@ -42,6 +43,8 @@ class OSCServer:
         self.on_receive = lambda remote_addr: None
         # Who sent the datagram being handled.
         self.sender = None
+        # sid -> track index (or None), set by the manager; backs /live/by_id/ (by_id.py).
+        self.track_resolver = lambda sid: None
 
         self.logger = logging.getLogger("abletonosc")
         self.logger.info("Starting OSC server (local %s, response port %d)",
@@ -89,8 +92,18 @@ class OSCServer:
         except BuildError:
             self.logger.error("AbletonOSC: OSC build error: %s" % (traceback.format_exc()))
 
+    def _process_by_id(self, message, remote_addr):
+        remote_hostname, _ = remote_addr
+        response_addr = (remote_hostname, self._response_port)
+        by_id.handle(message.address, message.params, self._callbacks, self.track_resolver,
+                     lambda address, params: self.send(address=address, params=params,
+                                                       remote_addr=response_addr),
+                     self.logger.error)
+
     def process_message(self, message, remote_addr):
-        if message.address in self._callbacks:
+        if message.address.startswith(by_id.PREFIX):
+            self._process_by_id(message, remote_addr)
+        elif message.address in self._callbacks:
             callback = self._callbacks[message.address]
             rv = callback(message.params)
 

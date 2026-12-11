@@ -40,6 +40,9 @@ class Manager(ControlSurface):
         try:
             self.osc_server = abletonosc.OSCServer()
             self.osc_server.on_receive = self.watchdog.feed
+            # /live/by_id/...: resolve a track's session id on Live's main thread, in the same
+            # step as the handler that uses it (abletonosc/by_id.py).
+            self.osc_server.track_resolver = lambda sid: abletonosc.by_id.index_of(self.song().tracks, sid)
             self.schedule_message(0, self.tick)
 
             self.start_logging()
@@ -196,6 +199,7 @@ class Manager(ControlSurface):
     def reload_imports(self):
         try:
             importlib.reload(abletonosc.application)
+            importlib.reload(abletonosc.by_id)
             importlib.reload(abletonosc.clip)
             importlib.reload(abletonosc.clip_slot)
             importlib.reload(abletonosc.device)
